@@ -1,0 +1,53 @@
+{
+  "citation": "@InProceedings{Nilsback08,\n   author = \"Nilsback, M-E. and Zisserman, A.\",\n   title = \"Automated Flower Classification over a Large Number of Classes\",\n   booktitle = \"Proceedings of the Indian Conference on Computer Vision, Graphics and Image Processing\",\n   year = \"2008\",\n   month = \"Dec\"\n}",
+  "description": "The Oxford Flowers 102 dataset is a consistent of 102 flower categories commonly\noccurring in the United Kingdom. Each class consists of between 40 and 258\nimages. The images have large scale, pose and light variations. In addition,\nthere are categories that have large variations within the category and several\nvery similar categories.\n\nThe dataset is divided into a training set, a validation set and a test set. The\ntraining set and validation set each consist of 10 images per class (totalling\n1020 images each). The test set consists of the remaining 6149 images (minimum\n20 per class).\n\nNote: The dataset by default comes with a test size larger than the train size.\nFor more info see this\n[issue](https://github.com/tensorflow/datasets/issues/3022).",
+  "downloadSize": "344878000",
+  "fileFormat": "tfrecord",
+  "location": {
+    "urls": [
+      "https://www.robots.ox.ac.uk/~vgg/data/flowers/102/"
+    ]
+  },
+  "moduleName": "tensorflow_datasets.datasets.oxford_flowers102.oxford_flowers102_dataset_builder",
+  "name": "oxford_flowers102",
+  "splits": [
+    {
+      "filepathTemplate": "{DATASET}-{SPLIT}.{FILEFORMAT}-{SHARD_X_OF_Y}",
+      "name": "train",
+      "numBytes": "43474584",
+      "shardLengths": [
+        "1020"
+      ]
+    },
+    {
+      "filepathTemplate": "{DATASET}-{SPLIT}.{FILEFORMAT}-{SHARD_X_OF_Y}",
+      "name": "test",
+      "numBytes": "260784877",
+      "shardLengths": [
+        "3074",
+        "3075"
+      ]
+    },
+    {
+      "filepathTemplate": "{DATASET}-{SPLIT}.{FILEFORMAT}-{SHARD_X_OF_Y}",
+      "name": "validation",
+      "numBytes": "43180278",
+      "shardLengths": [
+        "1020"
+      ]
+    }
+  ],
+  "supervisedKeys": {
+    "tuple": {
+      "items": [
+        {
+          "featureKey": "image"
+        },
+        {
+          "featureKey": "label"
+        }
+      ]
+    }
+  },
+  "version": "2.1.1"
+}

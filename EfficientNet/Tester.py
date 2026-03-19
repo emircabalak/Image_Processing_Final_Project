@@ -1,0 +1,304 @@
+import tensorflow as tf
+import tensorflow_datasets as tfds
+import os
+import sys
+import shutil
+import numpy as np
+import matplotlib.pyplot as plt
+from PIL import Image
+from tensorflow.keras.models import load_model
+import tkinter as tk
+from tkinter import filedialog, messagebox
+
+# --- AYARLAR VE YOL TANIMLAMALARI ---
+# Betiğin çalıştığı klasörü al
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+# Çalışma dizinini betiğin olduğu yere sabitle
+os.chdir(SCRIPT_DIR)
+
+print(f"--- ÇALIŞMA ORTAMI: {SCRIPT_DIR} ---")
+
+# Klasör yolları
+PARENT_DIR = os.path.dirname(SCRIPT_DIR)
+DATASET_ROOT = os.path.join(PARENT_DIR, "datasets")
+
+print(f"--- DATASET KONUMU: {DATASET_ROOT} ---")
+
+TFDS_DATA_DIR = os.path.join(DATASET_ROOT, "tfds_data") 
+MODEL_PATH = os.path.join(SCRIPT_DIR, "best_model.keras")
+
+# Global değişken olarak varsayılan boyut
+DETECTED_IMAGE_SIZE = (128, 128)
+
+# --- YARDIMCI FONKSİYONLAR ---
+
+def setup_kaggle_auth():
+    """Kaggle.json dosyasını kontrol eder, yoksa kullanıcıdan ister."""
+    kaggle_dir = os.path.expanduser("~/.kaggle")
+    kaggle_json_path = os.path.join(kaggle_dir, "kaggle.json")
+
+    if not os.path.exists(kaggle_json_path):
+        print("\nUYARI: Kaggle API anahtarı (kaggle.json) sistemde bulunamadı.")
+        print("Lütfen açılan pencereden 'kaggle.json' dosyasını seçin.")
+        
+        root = tk.Tk()
+        root.withdraw()
+        
+        json_file = filedialog.askopenfilename(
+            title="Lütfen kaggle.json dosyasını seçin",
+            filetypes=[("JSON Dosyaları", "*.json"), ("Tüm Dosyalar", "*.*")]
+        )
+        
+        if json_file and os.path.basename(json_file) == 'kaggle.json':
+            try:
+                os.makedirs(kaggle_dir, exist_ok=True)
+                shutil.copy(json_file, kaggle_json_path)
+                print(f"BAŞARILI: kaggle.json şuraya kopyalandı: {kaggle_json_path}")
+                os.chmod(kaggle_json_path, 0o600)
+            except Exception as e:
+                messagebox.showerror("Hata", f"Dosya kopyalanırken hata oluştu:\n{e}")
+                sys.exit(1)
+        else:
+            messagebox.showwarning("İptal", "kaggle.json seçilmedi. Veri setleri indirilemeyebilir.")
+    else:
+        print(f"Kaggle yetkilendirmesi mevcut: {kaggle_json_path}")
+
+def download_dataset_if_missing(dataset_path, kaggle_slug):
+    """Veri seti klasörü yoksa Kaggle Python API ile indirmeyi dener."""
+    is_empty = True
+    if os.path.exists(dataset_path):
+        if os.listdir(dataset_path):
+            is_empty = False
+
+    if not os.path.exists(dataset_path) or is_empty:
+        print(f"\nUYARI: '{dataset_path}' bulunamadı veya boş.")
+        print(f"İndiriliyor: {kaggle_slug}...")
+        
+        setup_kaggle_auth()
+
+        try:
+            from kaggle.api.kaggle_api_extended import KaggleApi
+            api = KaggleApi()
+            api.authenticate()
+            os.makedirs(dataset_path, exist_ok=True)
+            api.dataset_download_files(kaggle_slug, path=dataset_path, unzip=True)
+            print("İndirme başarılı.")
+            
+        except ImportError:
+            print("\n!!! HATA: 'kaggle' kütüphanesi yüklü değil.")
+            sys.exit(1)
+        except Exception as e:
+            print(f"\n!!! HATA: Kaggle API hatası: {e}")
+            sys.exit(1)
+    else:
+        print(f"Kontrol edildi: {dataset_path} mevcut.")
+
+def get_folder_names(path):
+    if not os.path.exists(path):
+        return []
+    names = sorted([d for d in os.listdir(path) if os.path.isdir(os.path.join(path, d))])
+    return names
+
+# --- ADIM 1: VERİ SETİ VE ETİKET KONTROLÜ ---
+print("\n--- ADIM 1: Etiket Haritası (Label Map) Oluşturuluyor ---")
+
+# 1.1: Oxford Flowers (TFDS)
+print("1. Oxford Flowers etiketleri alınıyor (TFDS)...")
+try:
+    os.makedirs(TFDS_DATA_DIR, exist_ok=True)
+    ds_flowers, ds_info = tfds.load(
+        'oxford_flowers102',
+        split='train',
+        with_info=True,
+        as_supervised=True,
+        data_dir=TFDS_DATA_DIR
+    )
+    flower_labels = ds_info.features['label'].names
+    NUM_CLASSES_FLOWERS = ds_info.features['label'].num_classes
+    print(f"   -> {NUM_CLASSES_FLOWERS} Çiçek sınıfı bulundu.")
+except Exception as e:
+    print(f"HATA: TFDS Flowers yüklenirken hata oluştu: {e}")
+    sys.exit(1)
+
+# 1.2: Kelebekler
+print("2. Kelebek etiketleri kontrol ediliyor...")
+butterflies_path = os.path.join(DATASET_ROOT, "butterflies")
+download_dataset_if_missing(butterflies_path, "gpiosenka/butterfly-images40-species")
+
+butterflies_train_path = os.path.join(butterflies_path, "train")
+butterfly_labels = get_folder_names(butterflies_train_path)
+NUM_CLASSES_BUTTERFLIES = len(butterfly_labels)
+print(f"   -> {NUM_CLASSES_BUTTERFLIES} Kelebek sınıfı bulundu.")
+
+# 1.3: Kuşlar
+print("3. Kuş etiketleri kontrol ediliyor...")
+birds_path = os.path.join(DATASET_ROOT, "birds", "100-bird-species")
+birds_download_path = os.path.join(DATASET_ROOT, "birds")
+
+target_bird_train = None
+if os.path.exists(os.path.join(birds_download_path, "train")):
+    target_bird_train = os.path.join(birds_download_path, "train")
+elif os.path.exists(os.path.join(birds_path, "train")):
+    target_bird_train = os.path.join(birds_path, "train")
+
+if not target_bird_train:
+     download_dataset_if_missing(birds_download_path, "filiprejmus/randomizedbackground100birdspecies")
+     if os.path.exists(os.path.join(birds_download_path, "train")):
+        target_bird_train = os.path.join(birds_download_path, "train")
+     elif os.path.exists(os.path.join(birds_path, "train")):
+        target_bird_train = os.path.join(birds_path, "train")
+
+if target_bird_train:
+    bird_labels = get_folder_names(target_bird_train)
+else:
+    bird_labels = []
+    print("UYARI: Kuş veri seti 'train' klasörü bulunamadı!")
+
+NUM_CLASSES_BIRDS = len(bird_labels)
+print(f"   -> {NUM_CLASSES_BIRDS} Kuş sınıfı bulundu.")
+
+# 1.4: Birleştirme
+master_label_list = butterfly_labels + flower_labels + bird_labels
+TOTAL_CLASSES = len(master_label_list)
+
+print(f"\nBAŞARILI: Toplam {TOTAL_CLASSES} etiket oluşturuldu.")
+print(f"(Sıra: Kelebek[{NUM_CLASSES_BUTTERFLIES}] + Çiçek[{NUM_CLASSES_FLOWERS}] + Kuş[{NUM_CLASSES_BIRDS}])")
+
+# --- ADIM 2: MODELİ YÜKLE ---
+print(f"\n--- ADIM 2: Model Yükleniyor: {MODEL_PATH} ---")
+
+if not os.path.exists(MODEL_PATH):
+    print(f"!!! HATA: '{MODEL_PATH}' dosyası bulunamadı.")
+    sys.exit(1)
+
+try:
+    model = load_model(MODEL_PATH)
+    print("Model başarıyla yüklendi.")
+
+    # --- MODEL GİRİŞ BOYUTU ALGILAMA ---
+    try:
+        input_shape = model.input_shape
+        if isinstance(input_shape, list):
+            input_shape = input_shape[0]
+        h, w = input_shape[1], input_shape[2]
+        
+        if h is not None and w is not None:
+            DETECTED_IMAGE_SIZE = (h, w)
+            print(f"-> Modelin beklediği giriş boyutu algılandı: {DETECTED_IMAGE_SIZE}")
+        else:
+            print(f"-> Model giriş boyutları belirsiz, varsayılan {DETECTED_IMAGE_SIZE} kullanılacak.")
+            
+    except Exception as size_error:
+        print(f"-> Giriş boyutu algı hatası: {size_error}")
+    
+    # --- KRİTİK KONTROL ---
+    model_output_shape = model.output_shape
+    if isinstance(model_output_shape, list):
+        expected_classes = model_output_shape[0][-1]
+    else:
+        expected_classes = model_output_shape[-1]
+        
+    print(f"Model Beklentisi: {expected_classes} sınıf.")
+    print(f"Bulunan Etiketler: {TOTAL_CLASSES} sınıf.")
+    
+    if expected_classes != TOTAL_CLASSES:
+        print("\n" + "!"*50)
+        print("!!! DİKKAT: SINIF SAYISI UYUŞMAZLIĞI !!!")
+        print(f"Model {expected_classes} sınıf bekliyor, ancak {TOTAL_CLASSES} sınıf bulundu.")
+        print("!"*50 + "\n")
+        
+except Exception as e:
+    print(f"Model yüklenirken kritik hata: {e}")
+    sys.exit(1)
+
+# --- ADIM 3: RESİM SEÇ VE TAHMİN ET ---
+def predict_image():
+    global DETECTED_IMAGE_SIZE
+    print("\n--- ADIM 3: Resim Seçimi ---")
+    
+    root = tk.Tk()
+    root.withdraw()
+    
+    print("Lütfen açılan pencereden test edilecek resmi seçin...")
+    file_path = filedialog.askopenfilename(
+        title="Test Edilecek Resmi Seçin",
+        filetypes=[("Resim Dosyaları", "*.jpg *.jpeg *.png *.webp *.bmp")]
+    )
+    
+    if not file_path:
+        print("Dosya seçilmedi. Çıkış yapılıyor.")
+        return
+
+    try:
+        # Görüntü İşleme
+        print(f"Resim işleniyor (Hedef Boyut: {DETECTED_IMAGE_SIZE})...")
+        img = Image.open(file_path).convert('RGB')
+        
+        plt.figure(figsize=(6, 6))
+        plt.imshow(img)
+        plt.title(f"Seçilen: {os.path.basename(file_path)}")
+        plt.axis("off")
+        
+        # Model için hazırlık
+        img_resized = img.resize(DETECTED_IMAGE_SIZE)
+        img_array = np.array(img_resized)
+        
+        # --- ÖNEMLİ DEĞİŞİKLİK: Normalizasyonu Kaldırdık ---
+        # EfficientNet gibi modeller genelde ham (0-255) veriyi sever ve kendi içinde işler.
+        # Eğer yine kötü sonuç alırsan bu satırın başındaki '#' işaretini kaldır:
+        # img_array = img_array / 255.0  
+        
+        img_batch = np.expand_dims(img_array, axis=0)
+        
+        # Tahmin
+        predictions = model.predict(img_batch)
+        predicted_index = np.argmax(predictions[0])
+        confidence = np.max(predictions[0]) * 100
+        
+        # GÜVENLİK KONTROLÜ
+        if predicted_index >= len(master_label_list):
+            print(f"\n!!! HATA: Tahmin edilen indeks ({predicted_index}) etiket listesini aşıyor.")
+            plt.title(f"Bilinmeyen Sınıf (Index: {predicted_index})")
+            plt.show()
+            return
+
+        predicted_label = master_label_list[predicted_index]
+        
+        print("\n" + "="*30)
+        print(f" TAHMİN SONUCU")
+        print("="*30)
+        print(f"Dosya: {os.path.basename(file_path)}")
+        print(f"Tahmin: {predicted_label}")
+        print(f"Güven: %{confidence:.2f}")
+        
+        # Yorumlama
+        KELEBEK_BITIS = NUM_CLASSES_BUTTERFLIES
+        CICEK_BITIS = NUM_CLASSES_BUTTERFLIES + NUM_CLASSES_FLOWERS
+
+        category = "BİLİNMEYEN"
+        if predicted_index >= CICEK_BITIS:
+            category = "KUŞ"
+        elif predicted_index >= KELEBEK_BITIS:
+            category = "ÇİÇEK"
+        else:
+            category = "KELEBEK"
+            
+        print(f"Kategori: {category}")
+        print("="*30)
+
+        plt.title(f"Tahmin: {predicted_label} (%{confidence:.1f}) - {category}")
+        plt.show()
+
+    except Exception as e:
+        print(f"HATA: Resim işlenirken sorun oluştu: {e}")
+        import traceback
+        traceback.print_exc()
+
+# --- DÖNGÜ ---
+if __name__ == "__main__":
+    while True:
+        predict_image()
+        secim = input("\nBaşka bir resim test etmek ister misiniz? (e/h): ").lower()
+        if secim != 'e':
+            print("Program kapatılıyor. İyi günler!")
+            break
